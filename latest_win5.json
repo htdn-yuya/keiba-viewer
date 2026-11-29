@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "target_date": "2026-11-30",
+  "reason": "insufficient_races",
+  "message": "WIN5候補レースが5件未満です (3件)。",
+  "by_race_id": {}
+}
