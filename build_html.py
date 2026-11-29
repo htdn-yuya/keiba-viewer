@@ -5,6 +5,7 @@ from pathlib import Path
 
 # ================= デフォルト設定 =================
 DEFAULT_JSON_PATH = Path(r"C:\keiba\keiba_pipeline\reports\latest_prediction.json")
+DEFAULT_WIN5_JSON_PATH = Path(r"C:\Streamlit_app\latest_win5.json")
 DEFAULT_OUTPUT_HTML = Path(r"C:\Streamlit_app\index.html")
 ENV_PATH = Path(r"C:\keiba_env\.env")
 # ================================================
@@ -17,6 +18,12 @@ def _parse_args():
         type=Path,
         default=DEFAULT_JSON_PATH,
         help="入力予測JSONパス（省略時は latest_prediction.json）",
+    )
+    parser.add_argument(
+        "--win5-json",
+        type=Path,
+        default=DEFAULT_WIN5_JSON_PATH,
+        help="WIN5結果JSONパス（省略時は latest_win5.json）",
     )
     parser.add_argument(
         "--out",
@@ -54,6 +61,32 @@ APP_PASSWORD = get_env_value("APP_PASSWORD", ENV_PATH)
 with open(JSON_PATH, "r", encoding="utf-8") as f:
     races_data = json.load(f)
 
+# latest_win5.json からWIN5メタデータをマージ
+win5_candidates = [
+    args.win5_json,
+    Path(r"C:\keiba\keiba_pipeline\reports\latest_win5.json"),
+]
+for w5_path in win5_candidates:
+    if w5_path.is_file():
+        try:
+            w5_data = json.loads(w5_path.read_text(encoding="utf-8"))
+            if w5_data.get("enabled") and isinstance(w5_data.get("by_race_id"), dict):
+                by_rid = w5_data["by_race_id"]
+                if isinstance(races_data, list):
+                    for r in races_data:
+                        if not isinstance(r, dict):
+                            continue
+                        rid = str(r.get("race_id", "")).strip()
+                        if rid in by_rid:
+                            r["win5_meta"] = by_rid[rid]
+                print(
+                    f"🏆 WIN5データ読込完了 ({w5_path.name}): "
+                    f"配分 {w5_data.get('alloc_str', '')} ({w5_data.get('tickets', '?')}点)"
+                )
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"⚠️ WIN5 JSONの読み込みをスキップしました ({w5_path}): {exc}")
+        break
+
 html_template = f"""<!DOCTYPE html>
 <html lang="ja">
 <head>
@@ -76,6 +109,8 @@ html_template = f"""<!DOCTYPE html>
     .tabs-row {{ display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; scrollbar-width: thin; }}
     .r-btn {{ padding: 7px 13px; border: 1px solid #cbd5e1; background: white; border-radius: 7px; cursor: pointer; font-weight: bold; white-space: nowrap; color: #334155; }}
     .r-btn.active {{ background: var(--primary); color: white; border-color: var(--primary); }}
+    .r-btn.is-win5 {{ border-color: #f59e0b; }}
+    .r-btn.active.is-win5 {{ border-color: #fde047; }}
 
     /* 新聞風レースヘッダー（generate_race_images.py準拠） */
     .race-header {{ background: linear-gradient(135deg, #0f766e, #14b8a6); color: #fff; border-radius: 14px; padding: 18px 20px; margin-bottom: 12px; box-shadow: 0 4px 14px rgba(15,118,110,0.15); }}
@@ -93,6 +128,17 @@ html_template = f"""<!DOCTYPE html>
 
     .panel {{ background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 4px rgba(15,23,42,0.05); }}
     .panel h2 {{ margin: 0 0 10px; color: #0f172a; font-size: 15.5px; }}
+
+    /* WIN5専用カード（レース展開パネル直下） */
+    .win5-card {{ background: linear-gradient(135deg, #fffbeb, #fef3c7); border: 1px solid #fcd34d; border-left: 5px solid #d97706; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 1px 4px rgba(180,83,9,0.08); }}
+    .win5-card-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }}
+    .win5-card-title {{ font-size: 14.5px; font-weight: 800; color: #92400e; }}
+    .win5-card-meta {{ font-size: 11.5px; font-weight: 700; color: #78350f; background: rgba(255,255,255,0.75); border: 1px solid #f59e0b; border-radius: 999px; padding: 2px 9px; }}
+    .win5-picks {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+    .win5-pick-chip {{ display: inline-flex; align-items: center; gap: 5px; background: #ffffff; border: 1px solid #f59e0b; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: #0f172a; }}
+    .win5-pick-num {{ display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: 50%; background: #d97706; color: #fff; font-weight: 800; font-size: 10px; }}
+    .win5-pick-chip small {{ color: #64748b; font-size: 11px; }}
+    .win5-card-note {{ margin-top: 7px; font-size: 11px; color: #78350f; }}
 
     .metrics {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }}
     .metric-card {{ background: #fff; border: 1px solid #cbd5e1; padding: 9px 6px; border-radius: 9px; text-align: center; box-shadow: 0 1px 2px rgba(15,23,42,0.05); }}
@@ -364,6 +410,48 @@ html_template = f"""<!DOCTYPE html>
       return `<span style="color:${{conf.color}}; font-weight:bold;">${{conf.label}}</span> <small style="color:#64748b;">(${{sign}}${{scoreNum.toFixed(2)}})</small>`;
     }}
 
+    function renderWin5CardHtml(w5, horses) {{
+      if (!w5 || !Array.isArray(w5.pick_nums) || !w5.pick_nums.length) return "";
+      const byNum = {{}};
+      horses.forEach(h => {{ byNum[horseKey(h.num)] = h; }});
+
+      let coverProb = 0;
+      const chips = w5.pick_nums.map(n => {{
+        const key = horseKey(n);
+        const h = byNum[key];
+        if (!h) {{
+          return `<span class="win5-pick-chip"><span class="win5-pick-num">${{key}}</span><strong>${{key}}番</strong></span>`;
+        }}
+        const p1 = Number(h.p1_prob || 0);
+        coverProb += p1;
+        const p1Str = p1 > 0 ? `${{(p1 * 100).toFixed(1)}}%` : "";
+        const oddsStr = (h.odds && h.odds !== "N/A") ? `${{h.odds}}倍` : "";
+        const subInfo = [p1Str, oddsStr].filter(Boolean).join(" / ");
+        return `
+          <span class="win5-pick-chip">
+            <span class="win5-pick-num">${{h.num}}</span>
+            <strong>${{h.name}}</strong>
+            <small>(${{h.rank}}位${{subInfo ? '・' + subInfo : ''}})</small>
+          </span>
+        `;
+      }}).join("");
+
+      const theoPct = (Number(w5.theo_prob || 0) * 100).toFixed(2);
+      const coverStr = coverProb > 0 ? ` / 網羅率 ${{(coverProb * 100).toFixed(1)}}%` : "";
+      const gradeNote = w5.day_grade ? `<div class="win5-card-note">📌 本日の勝負度: <b>${{w5.day_grade}}</b></div>` : "";
+
+      return `
+        <section class="win5-card">
+          <div class="win5-card-head">
+            <div class="win5-card-title">🏆 WIN5 対象（WIN${{w5.leg}}：上位${{w5.pick_count}}頭ピックアップ${{coverStr}}）</div>
+            <div class="win5-card-meta">上限${{w5.budget || 64}}点最適配分: ${{w5.alloc_str || ''}} = ${{w5.tickets || '?'}}点（理論${{theoPct}}%）</div>
+          </div>
+          <div class="win5-picks">${{chips}}</div>
+          ${{gradeNote}}
+        </section>
+      `;
+    }}
+
     function initApp() {{
       RAW_DATA.forEach(r => r.venue = extractVenue(r));
       const venues = [...new Set(RAW_DATA.map(r => r.venue))];
@@ -389,9 +477,13 @@ html_template = f"""<!DOCTYPE html>
 
     function renderRaceTabs() {{
       const tabsEl = document.getElementById("race-tabs");
-      tabsEl.innerHTML = currentRaces.map((r, i) => `
-        <button class="r-btn ${{i === currentRaceIdx ? 'active' : ''}}" onclick="selectRace(${{i}})">${{getRaceNum(r, i)}}R</button>
-      `).join("");
+      tabsEl.innerHTML = currentRaces.map((r, i) => {{
+        const isW5 = Boolean(r.win5_meta);
+        const w5Mark = isW5 ? ' 🏆' : '';
+        return `
+          <button class="r-btn ${{i === currentRaceIdx ? 'active' : ''}} ${{isW5 ? 'is-win5' : ''}}" onclick="selectRace(${{i}})">${{getRaceNum(r, i)}}R${{w5Mark}}</button>
+        `;
+      }}).join("");
     }}
 
     function selectRace(idx) {{
@@ -411,11 +503,9 @@ html_template = f"""<!DOCTYPE html>
 
     function getSignalCategoryClass(signalStr) {{
       const s = String(signalStr || "");
-      // 1. データ起点アラート（紫）
       if (s.includes("🌍") || s.includes("🔰") || s.includes("データ少") || s.includes("キャリア浅")) {{
         return "sig-info";
       }}
-      // 2. ネガティブ・割引材料（赤）
       if (
         s.includes("🩹") || s.includes("🚚") || s.includes("⚠️") ||
         s.includes("🔄") || s.includes("📏") || s.includes("🧱") ||
@@ -424,7 +514,6 @@ html_template = f"""<!DOCTYPE html>
       ) {{
         return "sig-neg";
       }}
-      // 3. ポジティブ・一変好材料（緑）
       return "sig-pos";
     }}
 
@@ -491,6 +580,8 @@ html_template = f"""<!DOCTYPE html>
         </span>
       `).join('') : '<span style="color:#64748b; font-size:0.8rem;">前方候補なし（またはデータ不足）</span>';
 
+      const win5CardHtml = renderWin5CardHtml(race.win5_meta, horses);
+
       document.getElementById("view-list").innerHTML = `
         <section class="panel">
           <h2>🏁 レース展開 ＆ ペース予測</h2>
@@ -504,6 +595,8 @@ html_template = f"""<!DOCTYPE html>
             <div class="candidate-tags">${{candsHtml}}</div>
           </div>
         </section>
+
+        ${{win5CardHtml}}
 
         <section class="panel">
           <h2>📊 出走馬予測ランキング（右端：各馬1着時の🛡️堅実相手・🚀穴馬推奨）</h2>
@@ -616,7 +709,6 @@ html_template = f"""<!DOCTYPE html>
         pairBox.innerHTML = '<div class="box" style="color:#64748b; font-size:0.85rem;">このレースの条件付き相手・穴馬データがありません。</div>';
       }}
 
-      // 全出走馬それぞれが1着になった場合の「堅実相手 vs 穴馬」一覧比較表
       const tbody = document.getElementById("cond-tbody");
       tbody.innerHTML = horses.map(h => {{
         const wKey = horseKey(h.num);
