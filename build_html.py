@@ -61,17 +61,20 @@ APP_PASSWORD = get_env_value("APP_PASSWORD", ENV_PATH)
 with open(JSON_PATH, "r", encoding="utf-8") as f:
     races_data = json.load(f)
 
-# latest_win5.json からWIN5メタデータをマージ
+# latest_win5.json からWIN5メタデータおよび厳選買い目リスト(combos)をマージ
 win5_candidates = [
     args.win5_json,
     Path(r"C:\keiba\keiba_pipeline\reports\latest_win5.json"),
 ]
+win5_global_info = {"enabled": False, "combos": []}
+
 for w5_path in win5_candidates:
     if w5_path.is_file():
         try:
             w5_data = json.loads(w5_path.read_text(encoding="utf-8"))
             if w5_data.get("enabled") and isinstance(w5_data.get("by_race_id"), dict):
                 by_rid = w5_data["by_race_id"]
+                matched_count = 0
                 if isinstance(races_data, list):
                     for r in races_data:
                         if not isinstance(r, dict):
@@ -79,10 +82,26 @@ for w5_path in win5_candidates:
                         rid = str(r.get("race_id", "")).strip()
                         if rid in by_rid:
                             r["win5_meta"] = by_rid[rid]
-                print(
-                    f"🏆 WIN5データ読込完了 ({w5_path.name}): "
-                    f"配分 {w5_data.get('alloc_str', '')} ({w5_data.get('tickets', '?')}点)"
-                )
+                            matched_count += 1
+                if matched_count > 0:
+                    win5_global_info = {
+                        "enabled": True,
+                        "mode": w5_data.get("mode", ""),
+                        "target_date": w5_data.get("target_date", ""),
+                        "budget": w5_data.get("budget", 50),
+                        "tickets": w5_data.get("tickets", 50),
+                        "theo_prob": w5_data.get("theo_prob", 0.0),
+                        "iron_race_count": w5_data.get("iron_race_count"),
+                        "honmei_race_count": w5_data.get("honmei_race_count"),
+                        "day_grade": w5_data.get("day_grade", ""),
+                        "combos": w5_data.get("combos", [])
+                        if isinstance(w5_data.get("combos"), list)
+                        else [],
+                    }
+                    print(
+                        f"🏆 WIN5データ読込完了 ({w5_path.name}): "
+                        f"厳選 {w5_data.get('tickets', '?')}点 / 理論 {float(w5_data.get('theo_prob', 0.0) or 0.0) * 100:.2f}%"
+                    )
         except (OSError, json.JSONDecodeError) as exc:
             print(f"⚠️ WIN5 JSONの読み込みをスキップしました ({w5_path}): {exc}")
         break
@@ -138,7 +157,12 @@ html_template = f"""<!DOCTYPE html>
     .win5-pick-chip {{ display: inline-flex; align-items: center; gap: 5px; background: #ffffff; border: 1px solid #f59e0b; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: #0f172a; }}
     .win5-pick-num {{ display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: 50%; background: #d97706; color: #fff; font-weight: 800; font-size: 10px; }}
     .win5-pick-chip small {{ color: #64748b; font-size: 11px; }}
-    .win5-card-note {{ margin-top: 7px; font-size: 11px; color: #78350f; }}
+    .win5-card-note {{ margin-top: 7px; font-size: 11.5px; color: #78350f; }}
+    .win5-combos-details {{ margin-top: 9px; background: rgba(255,255,255,0.82); border: 1px solid #fcd34d; border-radius: 8px; padding: 7px 10px; }}
+    .win5-combos-details summary {{ cursor: pointer; font-weight: 700; font-size: 12px; color: #92400e; user-select: none; }}
+    .win5-combos-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 5px; margin-top: 8px; max-height: 260px; overflow-y: auto; }}
+    .win5-combo-item {{ background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 4px 7px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #0f172a; display: flex; justify-content: space-between; align-items: center; }}
+    .win5-combo-item small {{ color: #64748b; font-size: 10px; }}
 
     .metrics {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }}
     .metric-card {{ background: #fff; border: 1px solid #cbd5e1; padding: 9px 6px; border-radius: 9px; text-align: center; box-shadow: 0 1px 2px rgba(15,23,42,0.05); }}
@@ -261,6 +285,7 @@ html_template = f"""<!DOCTYPE html>
 
   <script>
     const RAW_DATA = {json.dumps(races_data, ensure_ascii=False)};
+    const WIN5_GLOBAL = {json.dumps(win5_global_info, ensure_ascii=False)};
     const APP_PWD = "{APP_PASSWORD}";
     const VENUES = ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"];
     const VENUE_CODES = {{"01":"札幌","02":"函館","03":"福島","04":"新潟","05":"東京","06":"中山","07":"中京","08":"京都","09":"阪神","10":"小倉"}};
@@ -296,11 +321,11 @@ html_template = f"""<!DOCTYPE html>
         const v = String(race[k] || "").trim();
         if (VENUES.includes(v)) return v;
       }}
-      const text = `${{race.details || ""}}\\n${{race.name || ""}}`;
+      const text = `${{race.details || ""}}\n${{race.name || ""}}`;
       for (const v of VENUES) {{
         if (text.includes(v)) return v;
       }}
-      const rid = String(race.race_id || "").replace(/\\D/g, "");
+      const rid = String(race.race_id || "").replace(/\D/g, "");
       if (rid.length >= 10 && VENUE_CODES[rid.slice(4, 6)]) {{
         return VENUE_CODES[rid.slice(4, 6)];
       }}
@@ -308,12 +333,12 @@ html_template = f"""<!DOCTYPE html>
     }}
 
     function formatCleanDetails(details) {{
-      const text = String(details || "").replace(/\\u00a0|\\u3000/g, " ");
+      const text = String(details || "").replace(/\u00a0|\u3000/g, " ");
       const items = [];
-      const track = text.match(/(芝|ダート|ダ|障害)\\s*\\d{{3,4}}\\s*m/i);
-      if (track) items.push(track[0].replace(/\\s+/g, "").replace("ダート", "ダ"));
-      const course = text.match(/\\b(右|左)(?:\\s*(?:外|内))?(?:\\s*[A-D])?\\b/);
-      if (course) items.push(course[0].replace(/\\s+/g, ""));
+      const track = text.match(/(芝|ダート|ダ|障害)\s*\d{{3,4}}\s*m/i);
+      if (track) items.push(track[0].replace(/\s+/g, "").replace("ダート", "ダ"));
+      const course = text.match(/\b(右|左)(?:\s*(?:外|内))?(?:\s*[A-D])?\b/);
+      if (course) items.push(course[0].replace(/\s+/g, ""));
       const cond = ["不良", "稍重", "重", "良"].find(v => text.includes(v));
       if (cond) items.push(cond);
       const weather = ["晴", "曇", "小雨", "雨", "雪"].find(v => text.includes(v));
@@ -322,7 +347,7 @@ html_template = f"""<!DOCTYPE html>
     }}
 
     function extractStartTime(details) {{
-      const m = String(details || "").match(/(\\d{{1,2}}:\\d{{2}})\\s*発走/);
+      const m = String(details || "").match(/(\d{{1,2}}:\d{{2}})\s*発走/);
       return m ? `発走 ${{m[1]}}` : "";
     }}
 
@@ -436,18 +461,39 @@ html_template = f"""<!DOCTYPE html>
         `;
       }}).join("");
 
+      const tickets = w5.tickets || w5.budget || 50;
       const theoPct = (Number(w5.theo_prob || 0) * 100).toFixed(2);
       const coverStr = coverProb > 0 ? ` / 網羅率 ${{(coverProb * 100).toFixed(1)}}%` : "";
+      const ratioStr = (w5.top1_usage_ratio !== undefined && w5.top1_usage_ratio !== null)
+        ? ` / AI1位採用率 ${{(Number(w5.top1_usage_ratio) * 100).toFixed(0)}}%`
+        : "";
       const gradeNote = w5.day_grade ? `<div class="win5-card-note">📌 本日の勝負度: <b>${{w5.day_grade}}</b></div>` : "";
+
+      let combosHtml = "";
+      if (WIN5_GLOBAL && WIN5_GLOBAL.enabled && Array.isArray(WIN5_GLOBAL.combos) && WIN5_GLOBAL.combos.length) {{
+        const itemsHtml = WIN5_GLOBAL.combos.map(c => {{
+          const numsStr = (c.nums || []).map(x => String(x).padStart(2, '0')).join('-');
+          const jpPct = (Number(c.joint_prob || 0) * 100).toFixed(3);
+          const t1 = (c.top1_wins !== undefined && c.top1_wins !== null) ? `1位${{c.top1_wins}}勝` : "";
+          return `<div class="win5-combo-item"><span>${{String(c.rank).padStart(2, ' ')}}. <b>${{numsStr}}</b></span><small>${{jpPct}}% ${{t1}}</small></div>`;
+        }}).join("");
+        combosHtml = `
+          <details class="win5-combos-details">
+            <summary>📋 厳選${{WIN5_GLOBAL.combos.length}}点 推奨買い目リスト（結合確率順）を表示</summary>
+            <div class="win5-combos-grid">${{itemsHtml}}</div>
+          </details>
+        `;
+      }}
 
       return `
         <section class="win5-card">
           <div class="win5-card-head">
-            <div class="win5-card-title">🏆 WIN5 対象（WIN${{w5.leg}}：上位${{w5.pick_count}}頭ピックアップ${{coverStr}}）</div>
-            <div class="win5-card-meta">上限${{w5.budget || 64}}点最適配分: ${{w5.alloc_str || ''}} = ${{w5.tickets || '?'}}点（理論${{theoPct}}%）</div>
+            <div class="win5-card-title">🏆 WIN5 対象（WIN${{w5.leg}}：使用${{w5.pick_count}}頭${{ratioStr}}${{coverStr}}）</div>
+            <div class="win5-card-meta">厳選${{tickets}}点抽出（理論${{theoPct}}%）</div>
           </div>
           <div class="win5-picks">${{chips}}</div>
           ${{gradeNote}}
+          ${{combosHtml}}
         </section>
       `;
     }}
@@ -521,7 +567,7 @@ html_template = f"""<!DOCTYPE html>
       if (!signals || !signals.length) return "";
       return signals.map(s => {{
         const str = String(s).trim();
-        const icon = str.split(/\\s+/)[0] || str;
+        const icon = str.split(/\s+/)[0] || str;
         const cls = getSignalCategoryClass(str);
         return `<span class="signal-badge ${{cls}}" title="${{str}}">${{icon}}</span>`;
       }}).join("");
