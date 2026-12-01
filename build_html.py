@@ -1,4 +1,5 @@
 import argparse
+from itertools import permutations, product
 import json
 import os
 from pathlib import Path
@@ -61,12 +62,83 @@ APP_PASSWORD = get_env_value("APP_PASSWORD", ENV_PATH)
 with open(JSON_PATH, "r", encoding="utf-8") as f:
     races_data = json.load(f)
 
+
+def compress_win5_combos(combos: list[dict]) -> dict:
+    """厳選買い目(combos)を重複・漏れなしでフォーメーション(2点以上)＋単体(1点)に分解する。"""
+    remaining: set[tuple[int, ...]] = set()
+    for c in combos:
+        nums = c.get("nums") if isinstance(c, dict) else None
+        if isinstance(nums, list) and len(nums) == 5:
+            remaining.add(tuple(int(x) for x in nums))
+
+    formations: list[dict] = []
+
+    while remaining:
+        vals_per_axis = [sorted({t[i] for t in remaining}) for i in range(5)]
+        best_box: list[list[int]] | None = None
+        best_size = 1
+
+        for seed in remaining:
+            # seed から単軸だけ変えて remaining に存在する候補のみ抽出（高速化）
+            seed_cands = []
+            for axis in range(5):
+                cands = []
+                for v in vals_per_axis[axis]:
+                    if v == seed[axis]:
+                        cands.append(v)
+                    else:
+                        t = list(seed)
+                        t[axis] = v
+                        if tuple(t) in remaining:
+                            cands.append(v)
+                seed_cands.append(cands)
+
+            expandable = [i for i in range(5) if len(seed_cands[i]) > 1]
+            if not expandable:
+                continue
+
+            for order in permutations(expandable):
+                box = [{seed[i]} for i in range(5)]
+                size = 1
+                for axis in order:
+                    other_axes = [j for j in range(5) if j != axis]
+                    other_prods = list(product(*(box[j] for j in other_axes)))
+                    for v in seed_cands[axis]:
+                        if v in box[axis]:
+                            continue
+                        ok = True
+                        for op in other_prods:
+                            cand = [0] * 5
+                            cand[axis] = v
+                            for idx_pos, j in enumerate(other_axes):
+                                cand[j] = op[idx_pos]
+                            if tuple(cand) not in remaining:
+                                ok = False
+                                break
+                        if ok:
+                            box[axis].add(v)
+                    size *= len(box[axis])
+                if size > best_size:
+                    best_size = size
+                    best_box = [sorted(s) for s in box]
+
+        if best_box is None or best_size < 2:
+            break
+
+        remaining -= set(product(*best_box))
+        formations.append({"legs": best_box, "points": best_size})
+
+    formations.sort(key=lambda x: (-x["points"], x["legs"]))
+    singles = [list(t) for t in sorted(remaining)]
+    return {"formations": formations, "singles": singles}
+
+
 # latest_win5.json からWIN5メタデータおよび厳選買い目リスト(combos)をマージ
 win5_candidates = [
     args.win5_json,
     Path(r"C:\keiba\keiba_pipeline\reports\latest_win5.json"),
 ]
-win5_global_info = {"enabled": False, "combos": []}
+win5_global_info = {"enabled": False, "tickets": 0, "formations": [], "singles": []}
 
 for w5_path in win5_candidates:
     if w5_path.is_file():
@@ -84,23 +156,23 @@ for w5_path in win5_candidates:
                             r["win5_meta"] = by_rid[rid]
                             matched_count += 1
                 if matched_count > 0:
+                    raw_combos = (
+                        w5_data.get("combos", [])
+                        if isinstance(w5_data.get("combos"), list)
+                        else []
+                    )
+                    packed = compress_win5_combos(raw_combos)
                     win5_global_info = {
                         "enabled": True,
-                        "mode": w5_data.get("mode", ""),
-                        "target_date": w5_data.get("target_date", ""),
-                        "budget": w5_data.get("budget", 50),
-                        "tickets": w5_data.get("tickets", 50),
-                        "theo_prob": w5_data.get("theo_prob", 0.0),
-                        "iron_race_count": w5_data.get("iron_race_count"),
-                        "honmei_race_count": w5_data.get("honmei_race_count"),
+                        "tickets": len(raw_combos) or w5_data.get("tickets", 0),
                         "day_grade": w5_data.get("day_grade", ""),
-                        "combos": w5_data.get("combos", [])
-                        if isinstance(w5_data.get("combos"), list)
-                        else [],
+                        "formations": packed["formations"],
+                        "singles": packed["singles"],
                     }
                     print(
                         f"🏆 WIN5データ読込完了 ({w5_path.name}): "
-                        f"厳選 {w5_data.get('tickets', '?')}点 / 理論 {float(w5_data.get('theo_prob', 0.0) or 0.0) * 100:.2f}%"
+                        f"計{win5_global_info['tickets']}点 "
+                        f"(フォーメーション {len(packed['formations'])}組 / 単体 {len(packed['singles'])}点)"
                     )
         except (OSError, json.JSONDecodeError) as exc:
             print(f"⚠️ WIN5 JSONの読み込みをスキップしました ({w5_path}): {exc}")
@@ -114,76 +186,76 @@ html_template = f"""<!DOCTYPE html>
   <title>AI競馬予測ビューアー</title>
   <style>
     :root {{ --primary: #0f766e; --bg: #f8fafc; --card: #ffffff; --border: #e2e8f0; --text: #0f172a; }}
-    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: "Yu Gothic UI", "Meiryo", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif; }}
-    body {{ background: var(--bg); color: var(--text); padding: 14px; max-width: 960px; margin: auto; font-size: 14px; }}
+    * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; }}
+    body {{ background: var(--bg); color: var(--text); padding: 8px; max-width: 900px; margin: auto; font-size: 13px; -webkit-text-size-adjust: 100%; }}
 
     #lock-modal {{ position: fixed; inset: 0; background: rgba(15,23,42,0.85); display: flex; align-items: center; justify-content: center; z-index: 9999; backdrop-filter: blur(4px); }}
-    .lock-box {{ background: white; padding: 28px; border-radius: 12px; max-width: 360px; width: 90%; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }}
-    .lock-box input {{ width: 100%; padding: 10px; margin: 12px 0; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 1rem; }}
-    .lock-box button {{ width: 100%; padding: 10px; background: var(--primary); color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; }}
+    .lock-box {{ background: white; padding: 24px; border-radius: 12px; max-width: 340px; width: 90%; text-align: center; box-shadow: 0 10px 25px rgba(0,0,0,0.2); }}
+    .lock-box input {{ width: 100%; padding: 10px; margin: 12px 0; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 16px; }}
+    .lock-box button {{ width: 100%; padding: 10px; background: var(--primary); color: white; border: none; border-radius: 6px; font-weight: bold; cursor: pointer; font-size: 14px; }}
 
-    .header-bar {{ display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; background: white; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border); box-shadow: 0 1px 3px rgba(15,23,42,0.05); }}
-    select {{ padding: 7px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: bold; background: white; color: var(--text); }}
+    .header-bar {{ display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; background: white; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); }}
+    select {{ padding: 6px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-weight: bold; background: white; color: var(--text); font-size: 13px; }}
 
-    .tabs-row {{ display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; scrollbar-width: thin; }}
-    .r-btn {{ padding: 7px 13px; border: 1px solid #cbd5e1; background: white; border-radius: 7px; cursor: pointer; font-weight: bold; white-space: nowrap; color: #334155; }}
+    .tabs-row {{ display: flex; gap: 5px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; }}
+    .tabs-row::-webkit-scrollbar {{ display: none; }}
+    .r-btn {{ padding: 6px 10px; border: 1px solid #cbd5e1; background: white; border-radius: 7px; cursor: pointer; font-weight: 700; white-space: nowrap; color: #334155; font-size: 12px; }}
     .r-btn.active {{ background: var(--primary); color: white; border-color: var(--primary); }}
     .r-btn.is-win5 {{ border-color: #f59e0b; }}
     .r-btn.active.is-win5 {{ border-color: #fde047; }}
 
-    /* 新聞風レースヘッダー（generate_race_images.py準拠） */
-    .race-header {{ background: linear-gradient(135deg, #0f766e, #14b8a6); color: #fff; border-radius: 14px; padding: 18px 20px; margin-bottom: 12px; box-shadow: 0 4px 14px rgba(15,118,110,0.15); }}
-    .race-header h1 {{ font-size: 20px; margin: 0 0 6px; line-height: 1.3; }}
-    .race-header p {{ margin: 0; font-size: 12.5px; color: #ecfeff; }}
+    .race-header {{ background: linear-gradient(135deg, #0f766e, #14b8a6); color: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }}
+    .race-header h1 {{ font-size: 16px; margin: 0 0 3px; line-height: 1.25; }}
+    .race-header p {{ margin: 0; font-size: 11.5px; color: #ecfeff; }}
 
-    .volatility-card {{ border: 1px solid; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; }}
-    .volatility-card b {{ font-size: 0.95rem; }}
-    .volatility-card span {{ font-size: 0.85rem; color: #475569; }}
-    .volatility-card small {{ color: #64748b; }}
+    .volatility-card {{ border: 1px solid; border-radius: 8px; padding: 7px 10px; margin-bottom: 8px; font-size: 12px; line-height: 1.35; }}
+    .volatility-card b {{ font-size: 12.5px; }}
+    .volatility-card span {{ font-size: 11.5px; color: #475569; margin-left: 4px; }}
 
-    .sub-tabs {{ display: flex; border-bottom: 2px solid #cbd5e1; margin-bottom: 14px; overflow-x: auto; scrollbar-width: none; }}
-    .sub-btn {{ padding: 8px 14px; border: none; background: none; cursor: pointer; font-weight: bold; color: #64748b; white-space: nowrap; font-size: 0.88rem; }}
+    .sub-tabs {{ display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 2px solid #cbd5e1; margin-bottom: 10px; }}
+    .sub-btn {{ padding: 8px 4px; border: none; background: none; cursor: pointer; font-weight: 700; color: #64748b; white-space: nowrap; font-size: 12.5px; text-align: center; }}
     .sub-btn.active {{ color: var(--primary); border-bottom: 3px solid var(--primary); }}
 
-    .panel {{ background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-bottom: 14px; box-shadow: 0 1px 4px rgba(15,23,42,0.05); }}
-    .panel h2 {{ margin: 0 0 10px; color: #0f172a; font-size: 15.5px; }}
+    .panel {{ background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 10px; margin-bottom: 10px; }}
+    .panel h2 {{ margin: 0 0 8px; color: #0f172a; font-size: 13.5px; }}
 
-    /* WIN5専用カード（レース展開パネル直下） */
-    .win5-card {{ background: linear-gradient(135deg, #fffbeb, #fef3c7); border: 1px solid #fcd34d; border-left: 5px solid #d97706; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; box-shadow: 0 1px 4px rgba(180,83,9,0.08); }}
-    .win5-card-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }}
-    .win5-card-title {{ font-size: 14.5px; font-weight: 800; color: #92400e; }}
-    .win5-card-meta {{ font-size: 11.5px; font-weight: 700; color: #78350f; background: rgba(255,255,255,0.75); border: 1px solid #f59e0b; border-radius: 999px; padding: 2px 9px; }}
-    .win5-picks {{ display: flex; flex-wrap: wrap; gap: 6px; }}
-    .win5-pick-chip {{ display: inline-flex; align-items: center; gap: 5px; background: #ffffff; border: 1px solid #f59e0b; border-radius: 8px; padding: 4px 9px; font-size: 12px; color: #0f172a; }}
-    .win5-pick-num {{ display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 3px; border-radius: 50%; background: #d97706; color: #fff; font-weight: 800; font-size: 10px; }}
-    .win5-pick-chip small {{ color: #64748b; font-size: 11px; }}
-    .win5-card-note {{ margin-top: 7px; font-size: 11.5px; color: #78350f; }}
-    .win5-combos-details {{ margin-top: 9px; background: rgba(255,255,255,0.82); border: 1px solid #fcd34d; border-radius: 8px; padding: 7px 10px; }}
+    /* WIN5カード */
+    .win5-card {{ background: linear-gradient(135deg, #fffbeb, #fef3c7); border: 1px solid #fcd34d; border-left: 4px solid #d97706; border-radius: 10px; padding: 10px; margin-bottom: 10px; }}
+    .win5-card-head {{ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 7px; }}
+    .win5-card-title {{ font-size: 13px; font-weight: 800; color: #92400e; }}
+    .win5-card-meta {{ font-size: 11px; font-weight: 700; color: #78350f; background: rgba(255,255,255,0.85); border: 1px solid #f59e0b; border-radius: 999px; padding: 2px 8px; }}
+    .win5-picks {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+    .win5-pick-chip {{ display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid #f59e0b; border-radius: 6px; padding: 3px 7px; font-size: 11.5px; color: #0f172a; }}
+    .win5-pick-num {{ display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 3px; border-radius: 50%; background: #d97706; color: #fff; font-weight: 800; font-size: 10px; }}
+    .win5-pick-chip small {{ color: #64748b; font-size: 10.5px; }}
+    .win5-combos-details {{ margin-top: 8px; background: rgba(255,255,255,0.88); border: 1px solid #fcd34d; border-radius: 8px; padding: 7px 8px; }}
     .win5-combos-details summary {{ cursor: pointer; font-weight: 700; font-size: 12px; color: #92400e; user-select: none; }}
-    .win5-combos-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 5px; margin-top: 8px; max-height: 260px; overflow-y: auto; }}
-    .win5-combo-item {{ background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 4px 7px; font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #0f172a; display: flex; justify-content: space-between; align-items: center; }}
-    .win5-combo-item small {{ color: #64748b; font-size: 10px; }}
+    .win5-subhead {{ font-size: 11px; font-weight: 800; color: #92400e; margin: 8px 0 4px; }}
+    .win5-form-list {{ display: flex; flex-direction: column; gap: 5px; }}
+    .win5-form-row {{ background: #fff; border: 1px solid #fde68a; border-radius: 6px; padding: 5px 7px; }}
+    .win5-form-top {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px; font-size: 11px; }}
+    .win5-form-pts {{ background: #fef3c7; color: #92400e; font-weight: 800; padding: 1px 6px; border-radius: 999px; font-size: 10.5px; }}
+    .win5-form-legs {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; color: #0f172a; word-break: break-all; line-height: 1.4; }}
+    .win5-single-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 4px; }}
+    .win5-single-item {{ background: #fff; border: 1px solid #fde68a; border-radius: 5px; padding: 4px 6px; font-size: 11.5px; font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #0f172a; text-align: center; }}
 
-    .metrics {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }}
-    .metric-card {{ background: #fff; border: 1px solid #cbd5e1; padding: 9px 6px; border-radius: 9px; text-align: center; box-shadow: 0 1px 2px rgba(15,23,42,0.05); }}
-    .metric-card small {{ display: block; font-size: 10.5px; color: #64748b; margin-bottom: 3px; }}
-    .metric-card strong {{ display: block; font-size: 13.5px; color: #0f172a; }}
+    .metrics {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }}
+    .metric-card {{ background: #f8fafc; border: 1px solid #e2e8f0; padding: 6px 4px; border-radius: 7px; text-align: center; }}
+    .metric-card small {{ display: block; font-size: 10px; color: #64748b; margin-bottom: 2px; }}
+    .metric-card strong {{ display: block; font-size: 12.5px; color: #0f172a; }}
 
-    .candidate-list {{ background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; padding: 9px 11px; }}
-    .candidate-list > strong {{ display: block; font-size: 0.8rem; color: #334155; margin-bottom: 6px; }}
-    .candidate-tags {{ display: flex; flex-wrap: wrap; gap: 4px; }}
-    .candidate-tag {{ display: inline-flex; align-items: center; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 8px; font-size: 0.78rem; }}
-    .candidate-tag small {{ margin-left: 4px; color: #475569; }}
+    .candidate-list {{ display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }}
+    .candidate-tag {{ display: inline-flex; align-items: center; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 2px 6px; font-size: 11.5px; }}
+    .candidate-tag small {{ margin-left: 3px; color: #64748b; font-size: 10.5px; }}
 
-    .tbl-wrap {{ overflow-x: auto; background: white; border-radius: 8px; border: 1px solid var(--border); }}
+    .tbl-wrap {{ overflow-x: auto; -webkit-overflow-scrolling: touch; background: white; border-radius: 8px; border: 1px solid var(--border); }}
     table {{ width: 100%; border-collapse: collapse; font-size: 11.5px; white-space: nowrap; background: #fff; }}
-    th {{ background: #f1f5f9; color: #334155; font-weight: 700; padding: 8px 5px; border-bottom: 2px solid #cbd5e1; text-align: center; }}
-    td {{ padding: 7px 5px; border-bottom: 1px solid #e2e8f0; text-align: center; vertical-align: middle; }}
+    th {{ background: #f1f5f9; color: #334155; font-weight: 700; padding: 6px 4px; border-bottom: 2px solid #cbd5e1; text-align: center; font-size: 11px; }}
+    td {{ padding: 6px 4px; border-bottom: 1px solid #e2e8f0; text-align: center; vertical-align: middle; }}
     tr:last-child td {{ border-bottom: 0; }}
     td.left {{ text-align: left; }}
     tr.top-rank td {{ background-color: #f0fdf4; }}
     .rank-cell {{ font-weight: 800; color: #0f766e; }}
-    tr.top-rank td.rank-cell {{ font-size: 0.9rem; }}
 
     .badge {{ display: inline-block; padding: 2px 6px; border-radius: 999px; font-size: 0.72rem; font-weight: bold; }}
     .badge-iron {{ background:#fef3c7; color:#b45309; border:1px solid #fcd34d; }}
@@ -240,40 +312,35 @@ html_template = f"""<!DOCTYPE html>
 
   <div id="app-root" style="display:none;">
     <div class="header-bar">
-      <h2 style="font-size:1.1rem; color:#0f172a;">🏇 AI競馬予測ビューアー</h2>
-      <div>
-        <label style="font-size:0.85rem; font-weight:bold;">競馬場: </label>
-        <select id="venue-select" onchange="onVenueChange()"></select>
-      </div>
+      <h2 style="font-size:15px; color:#0f172a;">🏇 AI競馬</h2>
+      <select id="venue-select" onchange="onVenueChange()"></select>
     </div>
 
     <div class="tabs-row" id="race-tabs"></div>
     <div id="race-header-area"></div>
 
     <div class="sub-tabs">
-      <button class="sub-btn active" onclick="switchSubTab('list')">📋 能力指数＆展開予測シート</button>
-      <button class="sub-btn" onclick="switchSubTab('cond')">🎯 連動予測(1着固定)</button>
-      <button class="sub-btn" onclick="switchSubTab('detail')">🐎 馬詳細</button>
+      <button class="sub-btn active" onclick="switchSubTab('list')">📋 予測</button>
+      <button class="sub-btn" onclick="switchSubTab('cond')">🎯 連動</button>
+      <button class="sub-btn" onclick="switchSubTab('detail')">🐎 詳細</button>
     </div>
 
     <div id="view-list" class="tab-content"></div>
     <div id="view-cond" class="tab-content" style="display:none;">
-      <div class="box">
-        <label style="font-weight:bold; color:var(--primary);">🎯 1着想定馬（展開の軸）を選択:</label>
-        <select id="winner-select" style="width:100%; margin-top:8px;" onchange="renderConditionalList()"></select>
-        <p style="font-size:0.8rem; color:#64748b; margin-top:8px;">選択した馬が1着になる世界線を想定した場合の、<b>🛡️ 堅実相手（1頭）</b>と<b>🚀 穴馬（予測5位以下・純粋リフト最上位1頭）</b>の連動推奨です。</p>
+      <div class="box" style="padding:10px;">
+        <select id="winner-select" style="width:100%;" onchange="renderConditionalList()"></select>
       </div>
-      <div id="cond-pair-picks" style="margin-bottom:12px;"></div>
+      <div id="cond-pair-picks" style="margin-bottom:10px;"></div>
       <div class="tbl-wrap">
         <table>
           <thead>
             <tr>
-              <th>AI順位</th>
-              <th>1着想定馬</th>
+              <th>順</th>
+              <th class="left">1着馬</th>
               <th>評価</th>
-              <th>🛡️ 堅実相手（AI順位 / シェア）</th>
-              <th>🚀 穴馬（AI順位 / リフト）</th>
-              <th>1着馬単勝</th>
+              <th class="left">🛡️堅実</th>
+              <th class="left">🚀穴馬</th>
+              <th>単勝</th>
             </tr>
           </thead>
           <tbody id="cond-tbody"></tbody>
@@ -348,7 +415,25 @@ html_template = f"""<!DOCTYPE html>
 
     function extractStartTime(details) {{
       const m = String(details || "").match(/(\d{{1,2}}:\d{{2}})\s*発走/);
-      return m ? `発走 ${{m[1]}}` : "";
+      return m ? m[1] : "";
+    }}
+
+    function shortBadgeText(badge) {{
+      const s = String(badge || "—");
+      if (s.includes("鉄板")) return "🎯鉄板";
+      if (s.includes("本命")) return "👑本命";
+      if (s.includes("相手")) return "🛡️相手";
+      if (s.includes("バースト")) return "🚀爆穴";
+      if (s.includes("堅実")) return "💎堅穴";
+      return "—";
+    }}
+
+    function shortGradeText(grade) {{
+      const s = String(grade || "");
+      if (s.includes("勝負日")) return "🔥勝負日";
+      if (s.includes("様子見")) return "🟡様子見";
+      if (s.includes("見送り") || s.includes("ケン")) return "⏸️ケン";
+      return s;
     }}
 
     function getRaceNum(race, idx) {{
@@ -368,12 +453,14 @@ html_template = f"""<!DOCTYPE html>
     }}
 
     function positionBadgeHtml(label) {{
-      const text = String(label || "判定材料不足");
+      const text = String(label || "");
       let cls = "position-neutral";
-      if (text.includes("自在型") || text.includes("脚質適性あり")) cls = "position-good";
-      else if (text.includes("不安定")) cls = "position-warn";
-      else if (text.includes("判定材料不足")) cls = "position-unknown";
-      return `<span class="position-badge ${{cls}}">${{text}}</span>`;
+      let shortTxt = text || "—";
+      if (text.includes("自在型")) {{ cls = "position-good"; shortTxt = "自在"; }}
+      else if (text.includes("脚質適性あり")) {{ cls = "position-good"; shortTxt = "適性○"; }}
+      else if (text.includes("不安定")) {{ cls = "position-warn"; shortTxt = "不安定"; }}
+      else if (!text || text.includes("判定材料不足")) {{ cls = "position-unknown"; shortTxt = "—"; }}
+      return `<span class="position-badge ${{cls}}">${{shortTxt}}</span>`;
     }}
 
     function pairRecommendationHtml(horse, horses, rank) {{
@@ -383,7 +470,6 @@ html_template = f"""<!DOCTYPE html>
       const hasBadge = (horse.main_badge && horse.main_badge !== "—");
       const wrapCls = (Number(rank) <= 5 || hasBadge) ? "pair-rec-main" : "pair-rec-sub";
 
-      // 1. 新形式（堅実相手 solid ＋ 穴馬 upset）
       const detailsMap = horse.conditional_partner_details;
       const picksMap = horse.conditional_partner_picks;
       if (detailsMap && detailsMap[winnerKey]) {{
@@ -392,47 +478,54 @@ html_template = f"""<!DOCTYPE html>
         const u = d.upset || {{}};
         const sNum = horseKey(s.num);
         const uNum = horseKey(u.num);
-        if (sNum && uNum) {{
-          const sTitle = `堅実相手: ${{sNum}}番 ${{s.name || ''}} (AI${{s.ai_rank || '?'}}位 / シェア${{((s.share || 0) * 100).toFixed(1)}}%)`;
-          const liftVal = Number(u.lift || 1.0).toFixed(2);
-          const uTitle = `穴馬候補: ${{uNum}}番 ${{u.name || ''}} (AI${{u.ai_rank || '?'}}位 / リフト${{liftVal}}x / 2-3着率${{((u.place23_prob || 0) * 100).toFixed(1)}}%)`;
-          const uCls = u.is_strong_upset ? "pair-upset-strong" : "pair-upset";
-          const uIcon = u.is_strong_upset ? "🔥" : "🚀";
-          return `<span class="${{wrapCls}}"><span class="pair-chip pair-solid" title="${{sTitle}}">🛡️${{sNum}}番</span><span class="pair-chip ${{uCls}}" title="${{uTitle}}">${{uIcon}}${{uNum}}番</span></span>`;
+        if (sNum) {{
+          const sTitle = `堅実: ${{sNum}}番 ${{s.name || ''}}`;
+          const sHtml = `<span class="pair-chip pair-solid" title="${{sTitle}}">🛡️${{sNum}}</span>`;
+          let uHtml = "";
+          if (uNum) {{
+            const uCls = u.is_strong_upset ? "pair-upset-strong" : "pair-upset";
+            const uIcon = u.is_strong_upset ? "🔥" : "🚀";
+            const uTitle = `穴: ${{uNum}}番 ${{u.name || ''}} (${{Number(u.lift || 1.0).toFixed(2)}}x)`;
+            uHtml = `<span class="pair-chip ${{uCls}}" title="${{uTitle}}">${{uIcon}}${{uNum}}</span>`;
+          }}
+          return `<span class="${{wrapCls}}">${{sHtml}}${{uHtml}}</span>`;
         }}
       }} else if (picksMap && picksMap[winnerKey]) {{
         const sNum = horseKey(picksMap[winnerKey].solid);
         const uNum = horseKey(picksMap[winnerKey].upset);
         if (sNum && uNum) {{
-          return `<span class="${{wrapCls}}"><span class="pair-chip pair-solid">🛡️${{sNum}}番</span><span class="pair-chip pair-upset">🚀${{uNum}}番</span></span>`;
+          return `<span class="${{wrapCls}}"><span class="pair-chip pair-solid">🛡️${{sNum}}</span><span class="pair-chip pair-upset">🚀${{uNum}}</span></span>`;
         }}
       }}
 
-      // 2. 旧形式（後方互換フォールバック）
       const oldPicks = horse.conditional_pair_picks;
       if (oldPicks && typeof oldPicks === "object" && oldPicks[winnerKey]) {{
         const secNum = horseKey(oldPicks[winnerKey].second);
         const thdNum = horseKey(oldPicks[winnerKey].third);
         if (secNum && thdNum) {{
-          return `<span class="${{wrapCls}}"><span class="pair-chip pair-2nd">🥈${{secNum}}番</span><span class="pair-arrow">▸</span><span class="pair-chip pair-3rd">🥉${{thdNum}}番</span></span>`;
+          return `<span class="${{wrapCls}}"><span class="pair-chip pair-2nd">🥈${{secNum}}</span><span class="pair-chip pair-3rd">🥉${{thdNum}}</span></span>`;
         }}
       }}
 
       return '<span style="color:#64748b;">—</span>';
     }}
 
-    function formatRank(rank, score) {{
+    function formatRankShort(rank) {{
       const colors = {{
-        'S': {{ color: '#047857', label: '👑 S' }},
-        'A': {{ color: '#059669', label: '🟢 A' }},
-        'B': {{ color: '#d97706', label: '🟡 B' }},
-        'C': {{ color: '#ea580c', label: '🟠 C' }},
-        'D': {{ color: '#dc2626', label: '🔴 D' }}
+        'S': {{ color: '#047857', label: '👑S' }},
+        'A': {{ color: '#059669', label: '🟢A' }},
+        'B': {{ color: '#d97706', label: '🟡B' }},
+        'C': {{ color: '#ea580c', label: '🟠C' }},
+        'D': {{ color: '#dc2626', label: '🔴D' }}
       }};
       const conf = colors[rank] || {{ color: '#64748b', label: rank || '—' }};
+      return `<span style="color:${{conf.color}}; font-weight:800;">${{conf.label}}</span>`;
+    }}
+
+    function formatRank(rank, score) {{
       const scoreNum = parseFloat(score || 0);
       const sign = scoreNum > 0 ? '+' : '';
-      return `<span style="color:${{conf.color}}; font-weight:bold;">${{conf.label}}</span> <small style="color:#64748b;">(${{sign}}${{scoreNum.toFixed(2)}})</small>`;
+      return `${{formatRankShort(rank)}} <small style="color:#64748b;">(${{sign}}${{scoreNum.toFixed(2)}})</small>`;
     }}
 
     function renderWin5CardHtml(w5, horses) {{
@@ -440,60 +533,71 @@ html_template = f"""<!DOCTYPE html>
       const byNum = {{}};
       horses.forEach(h => {{ byNum[horseKey(h.num)] = h; }});
 
-      let coverProb = 0;
       const chips = w5.pick_nums.map(n => {{
         const key = horseKey(n);
         const h = byNum[key];
         if (!h) {{
           return `<span class="win5-pick-chip"><span class="win5-pick-num">${{key}}</span><strong>${{key}}番</strong></span>`;
         }}
-        const p1 = Number(h.p1_prob || 0);
-        coverProb += p1;
-        const p1Str = p1 > 0 ? `${{(p1 * 100).toFixed(1)}}%` : "";
-        const oddsStr = (h.odds && h.odds !== "N/A") ? `${{h.odds}}倍` : "";
-        const subInfo = [p1Str, oddsStr].filter(Boolean).join(" / ");
         return `
           <span class="win5-pick-chip">
             <span class="win5-pick-num">${{h.num}}</span>
             <strong>${{h.name}}</strong>
-            <small>(${{h.rank}}位${{subInfo ? '・' + subInfo : ''}})</small>
+            <small>${{h.rank}}位</small>
           </span>
         `;
       }}).join("");
 
       const tickets = w5.tickets || w5.budget || 50;
-      const theoPct = (Number(w5.theo_prob || 0) * 100).toFixed(2);
-      const coverStr = coverProb > 0 ? ` / 網羅率 ${{(coverProb * 100).toFixed(1)}}%` : "";
-      const ratioStr = (w5.top1_usage_ratio !== undefined && w5.top1_usage_ratio !== null)
-        ? ` / AI1位採用率 ${{(Number(w5.top1_usage_ratio) * 100).toFixed(0)}}%`
-        : "";
-      const gradeNote = w5.day_grade ? `<div class="win5-card-note">📌 本日の勝負度: <b>${{w5.day_grade}}</b></div>` : "";
+      const gradeShort = shortGradeText(w5.day_grade);
 
-      let combosHtml = "";
-      if (WIN5_GLOBAL && WIN5_GLOBAL.enabled && Array.isArray(WIN5_GLOBAL.combos) && WIN5_GLOBAL.combos.length) {{
-        const itemsHtml = WIN5_GLOBAL.combos.map(c => {{
-          const numsStr = (c.nums || []).map(x => String(x).padStart(2, '0')).join('-');
-          const jpPct = (Number(c.joint_prob || 0) * 100).toFixed(3);
-          const t1 = (c.top1_wins !== undefined && c.top1_wins !== null) ? `1位${{c.top1_wins}}勝` : "";
-          return `<div class="win5-combo-item"><span>${{String(c.rank).padStart(2, ' ')}}. <b>${{numsStr}}</b></span><small>${{jpPct}}% ${{t1}}</small></div>`;
-        }}).join("");
-        combosHtml = `
-          <details class="win5-combos-details">
-            <summary>📋 厳選${{WIN5_GLOBAL.combos.length}}点 推奨買い目リスト（結合確率順）を表示</summary>
-            <div class="win5-combos-grid">${{itemsHtml}}</div>
-          </details>
-        `;
+      let buyGuideHtml = "";
+      if (WIN5_GLOBAL && WIN5_GLOBAL.enabled) {{
+        const forms = Array.isArray(WIN5_GLOBAL.formations) ? WIN5_GLOBAL.formations : [];
+        const singles = Array.isArray(WIN5_GLOBAL.singles) ? WIN5_GLOBAL.singles : [];
+        const formPts = forms.reduce((a, f) => a + Number(f.points || 0), 0);
+
+        const formsHtml = forms.length ? `
+          <div class="win5-subhead">フォーメーション（${{forms.length}}組・${{formPts}}点）</div>
+          <div class="win5-form-list">
+            ${{forms.map((f, idx) => {{
+              const legsStr = (f.legs || []).map(arr => arr.map(x => String(x).padStart(2, '0')).join(',')).join(' - ');
+              return `
+                <div class="win5-form-row">
+                  <div class="win5-form-top"><b>#${{idx + 1}}</b><span class="win5-form-pts">${{f.points}}点</span></div>
+                  <div class="win5-form-legs">${{legsStr}}</div>
+                </div>
+              `;
+            }}).join("")}}
+          </div>
+        ` : "";
+
+        const singlesHtml = singles.length ? `
+          <div class="win5-subhead">単体（${{singles.length}}点）</div>
+          <div class="win5-single-grid">
+            ${{singles.map(arr => `<div class="win5-single-item">${{arr.map(x => String(x).padStart(2, '0')).join('-')}}</div>`).join("")}}
+          </div>
+        ` : "";
+
+        if (formsHtml || singlesHtml) {{
+          buyGuideHtml = `
+            <details class="win5-combos-details">
+              <summary>🎫 買い方（計${{WIN5_GLOBAL.tickets}}点：F${{forms.length}}組＋単${{singles.length}}点）</summary>
+              ${{formsHtml}}
+              ${{singlesHtml}}
+            </details>
+          `;
+        }}
       }}
 
       return `
         <section class="win5-card">
           <div class="win5-card-head">
-            <div class="win5-card-title">🏆 WIN5 対象（WIN${{w5.leg}}：使用${{w5.pick_count}}頭${{ratioStr}}${{coverStr}}）</div>
-            <div class="win5-card-meta">厳選${{tickets}}点抽出（理論${{theoPct}}%）</div>
+            <div class="win5-card-title">🏆 WIN5 [${{w5.leg}}/5] ${{gradeShort}}</div>
+            <div class="win5-card-meta">${{tickets}}点</div>
           </div>
           <div class="win5-picks">${{chips}}</div>
-          ${{gradeNote}}
-          ${{combosHtml}}
+          ${{buyGuideHtml}}
         </section>
       `;
     }}
@@ -600,12 +704,11 @@ html_template = f"""<!DOCTYPE html>
 
       document.getElementById("race-header-area").innerHTML = `
         <header class="race-header">
-          <h1>🎯 ${{raceNum}}R：${{race.name}}</h1>
-          <p>📍 ${{metaLine}}</p>
+          <h1>${{raceNum}}R ${{race.name}}</h1>
+          <p>${{metaLine}}</p>
         </header>
         <section class="volatility-card" style="background:${{volBg}}; border-color:${{volBorder}};">
-          <b>${{volLabel}}</b> <span>(${{volDecision}})</span><br>
-          <small>💡 ${{volReason}}</small>
+          <b>${{volLabel}}</b>${{volDecision ? `<span>${{volDecision}}</span>` : ''}}
         </section>
       `;
 
@@ -616,75 +719,71 @@ html_template = f"""<!DOCTYPE html>
       const aptByNum = {{}};
       profiles.forEach(p => {{
         const k = horseKey(p.horse_number || p.number || p.num);
-        if (k) aptByNum[k] = p.aptitude_label || "判定材料不足";
+        if (k) aptByNum[k] = p.aptitude_label || "";
       }});
 
       const candsHtml = cands.length ? cands.map(c => `
         <span class="candidate-tag">
-          <span class="num-circle" style="width:18px; height:18px; font-size:0.68rem; margin-right:4px;">${{c.number}}</span>
-          <strong>${{c.name}}</strong> <small>(圧力:${{Number(c.pressure || 0).toFixed(2)}})${{c.outside_draw_effort ? ' ↗️外' : ''}}</small>
+          <span class="num-circle" style="min-width:17px; height:17px; font-size:9.5px; margin-right:3px;">${{c.number}}</span>
+          <strong>${{c.name}}</strong><small>${{Number(c.pressure || 0).toFixed(1)}}${{c.outside_draw_effort ? '↗' : ''}}</small>
         </span>
-      `).join('') : '<span style="color:#64748b; font-size:0.8rem;">前方候補なし（またはデータ不足）</span>';
+      `).join('') : '<span style="color:#94a3b8; font-size:11px;">先行候補なし</span>';
 
       const win5CardHtml = renderWin5CardHtml(race.win5_meta, horses);
 
       document.getElementById("view-list").innerHTML = `
         <section class="panel">
-          <h2>🏁 レース展開 ＆ ペース予測</h2>
           <div class="metrics">
-            <div class="metric-card"><small>⏱️ 想定ペース</small><strong>${{pace.pace || '不明'}}</strong></div>
-            <div class="metric-card"><small>⚔️ 先行争い激度</small><strong>${{pace.competition_risk || '不明'}}</strong></div>
-            <div class="metric-card"><small>🚩 前方展開候補</small><strong>${{pace.candidate_count || 0}}頭</strong></div>
+            <div class="metric-card"><small>ペース</small><strong>${{pace.pace || '—'}}</strong></div>
+            <div class="metric-card"><small>先行争い</small><strong>${{pace.competition_risk || '—'}}</strong></div>
+            <div class="metric-card"><small>先行馬</small><strong>${{pace.candidate_count || 0}}頭</strong></div>
           </div>
-          <div class="candidate-list">
-            <strong>🚀 展開を引っ張る注目馬</strong>
-            <div class="candidate-tags">${{candsHtml}}</div>
-          </div>
+          <div class="candidate-list">${{candsHtml}}</div>
         </section>
 
         ${{win5CardHtml}}
 
-        <section class="panel">
-          <h2>📊 出走馬予測ランキング（右端：各馬1着時の🛡️堅実相手・🚀穴馬推奨）</h2>
+        <section class="panel" style="padding:8px;">
           <div class="tbl-wrap">
             <table>
               <thead>
                 <tr>
-                  <th>順位</th>
-                  <th>メイン評価</th>
-                  <th>馬番</th>
-                  <th class="left">馬名 / 特筆</th>
-                  <th class="left">騎手</th>
-                  <th>脚質</th>
-                  <th>位置適性</th>
+                  <th>順</th>
+                  <th>番</th>
+                  <th class="left">馬名</th>
+                  <th>評価</th>
                   <th>単勝</th>
-                  <th>地力評価</th>
-                  <th>条件適性</th>
-                  <th>1着時の相手・穴推奨</th>
+                  <th>相手・穴</th>
+                  <th>地力</th>
+                  <th>条件</th>
+                  <th>脚</th>
+                  <th>適性</th>
+                  <th class="left">騎手</th>
                 </tr>
               </thead>
               <tbody>
                 ${{horses.map((h, i) => {{
                   const rVal = Number(h.rank || i + 1);
-                  const apt = h.aptitude_label || aptByNum[horseKey(h.num)] || '判定材料不足';
+                  const apt = h.aptitude_label || aptByNum[horseKey(h.num)] || '';
                   const badge = h.main_badge || h.tag || '—';
-                  const baseHtml = h.base_display || formatRank(h.base_rank, h.base_score);
-                  const condHtml = h.cond_display || formatRank(h.cond_rank, parseFloat(h.plus_sum || 0) + parseFloat(h.minus_sum || 0));
+                  const baseHtml = formatRankShort(h.base_rank);
+                  const condHtml = formatRankShort(h.cond_rank);
                   const pairHtml = pairRecommendationHtml(h, horses, rVal);
                   const listSignals = Array.isArray(h.summary_signals) ? h.summary_signals : (h.one_change_signals || []);
+                  const oddsTxt = (h.odds && h.odds !== 'N/A') ? h.odds : '—';
                   return `
                   <tr class="${{rVal === 1 ? 'top-rank' : ''}}">
-                    <td class="rank-cell">${{rVal}}位</td>
-                    <td><span class="badge ${{getBadgeClass(badge)}}">${{badge}}</span></td>
+                    <td class="rank-cell">${{rVal}}</td>
                     <td><span class="num-circle">${{h.num}}</span></td>
                     <td class="left" style="font-weight:700;">${{h.name}}${{formatSignalIcons(listSignals)}}</td>
-                    <td class="left" style="color:#475569;">${{h.jockey || '不明'}}</td>
-                    <td><span class="style-badge">${{h.running_style || '不明'}}</span></td>
-                    <td>${{positionBadgeHtml(apt)}}</td>
-                    <td style="font-weight:700; color:var(--primary);">${{h.odds}}倍</td>
+                    <td><span class="badge ${{getBadgeClass(badge)}}">${{shortBadgeText(badge)}}</span></td>
+                    <td style="font-weight:700; color:var(--primary);">${{oddsTxt}}</td>
+                    <td>${{pairHtml}}</td>
                     <td>${{baseHtml}}</td>
                     <td>${{condHtml}}</td>
-                    <td>${{pairHtml}}</td>
+                    <td><span class="style-badge">${{h.running_style || '—'}}</span></td>
+                    <td>${{positionBadgeHtml(apt)}}</td>
+                    <td class="left" style="color:#475569;">${{h.jockey || '—'}}</td>
                   </tr>
                 `;
                 }}).join('')}}
@@ -727,32 +826,31 @@ html_template = f"""<!DOCTYPE html>
         : null;
 
       const pairBox = document.getElementById("cond-pair-picks");
-      if (detail && detail.solid && detail.upset) {{
+      if (detail && detail.solid) {{
         const s = detail.solid;
         const u = detail.upset;
         const sHorse = byNum[horseKey(s.num)] || {{}};
-        const uHorse = byNum[horseKey(u.num)] || {{}};
-        const strongTag = u.is_strong_upset
-          ? '<span class="badge badge-burst" style="margin-left:6px;">🔥 強穴(リフト≥1.30x)</span>'
-          : '';
-        const uBorder = u.is_strong_upset ? "#dc2626" : "#ea580c";
+        const uHorse = u ? (byNum[horseKey(u.num)] || {{}}) : {{}};
+        const uBorder = (u && u.is_strong_upset) ? "#dc2626" : "#ea580c";
+        const uTitle = (u && u.is_strong_upset) ? "🔥 強穴" : "🚀 穴馬";
 
         pairBox.innerHTML = `
-          <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:10px;">
-            <div class="metric-card" style="border-left:4px solid #0284c7; text-align:left; padding:12px 14px;">
-              <small style="color:#0369a1; font-weight:bold;">🛡️ 堅実相手（最有力1頭）</small>
-              <div style="font-size:1.05rem; font-weight:bold; color:#0f172a; margin-top:4px;">${{s.num}}番 ${{s.name}} <small style="color:#64748b;">(AI ${{s.ai_rank}}位)</small></div>
-              <small style="color:var(--primary); font-weight:bold;">相手シェア: ${{(Number(s.share || 0) * 100).toFixed(1)}}% / 単勝 ${{sHorse.odds || 'N/A'}}倍</small>
+          <div style="display:grid; grid-template-columns:repeat(2, 1fr); gap:6px;">
+            <div class="metric-card" style="border-left:4px solid #0284c7; text-align:left; padding:8px 10px; background:#fff;">
+              <small style="color:#0369a1; font-weight:bold;">🛡️ 堅実相手</small>
+              <div style="font-size:13px; font-weight:800; color:#0f172a; margin-top:2px;">${{s.num}} ${{s.name}}</div>
+              <small style="color:#475569;">${{s.ai_rank}}位 / ${{sHorse.odds || '—'}}倍</small>
             </div>
-            <div class="metric-card" style="border-left:4px solid ${{uBorder}}; text-align:left; padding:12px 14px;">
-              <small style="color:${{uBorder}}; font-weight:bold;">🚀 確率の高い穴馬（予測5位以下・純粋リフト1位）${{strongTag}}</small>
-              <div style="font-size:1.05rem; font-weight:bold; color:#0f172a; margin-top:4px;">${{u.num}}番 ${{u.name}} <small style="color:#64748b;">(AI ${{u.ai_rank}}位)</small></div>
-              <small style="color:${{uBorder}}; font-weight:bold;">超過リフト: ${{Number(u.lift || 1.0).toFixed(2)}}x / 2-3着率: ${{(Number(u.place23_prob || 0) * 100).toFixed(1)}}% / 単勝 ${{uHorse.odds || 'N/A'}}倍</small>
-            </div>
+            ${{u ? `
+            <div class="metric-card" style="border-left:4px solid ${{uBorder}}; text-align:left; padding:8px 10px; background:#fff;">
+              <small style="color:${{uBorder}}; font-weight:bold;">${{uTitle}}</small>
+              <div style="font-size:13px; font-weight:800; color:#0f172a; margin-top:2px;">${{u.num}} ${{u.name}}</div>
+              <small style="color:#475569;">${{u.ai_rank}}位 / ${{Number(u.lift || 1.0).toFixed(2)}}x / ${{uHorse.odds || '—'}}倍</small>
+            </div>` : ''}}
           </div>
         `;
       }} else {{
-        pairBox.innerHTML = '<div class="box" style="color:#64748b; font-size:0.85rem;">このレースの条件付き相手・穴馬データがありません。</div>';
+        pairBox.innerHTML = '<div class="box" style="color:#94a3b8; font-size:12px; padding:8px;">連動データなし</div>';
       }}
 
       const tbody = document.getElementById("cond-tbody");
@@ -766,23 +864,24 @@ html_template = f"""<!DOCTYPE html>
         let upsetCell = '<span style="color:#94a3b8;">—</span>';
         if (d && d.solid) {{
           const s = d.solid;
-          solidCell = `<span class="pair-chip pair-solid">🛡️${{s.num}}番 ${{s.name}}</span> <small style="color:#475569;">(${{s.ai_rank}}位 / ${{(Number(s.share || 0) * 100).toFixed(1)}}%)</small>`;
+          solidCell = `<span class="pair-chip pair-solid">🛡️${{s.num}}</span> ${{s.name}}`;
         }}
         if (d && d.upset) {{
           const u = d.upset;
           const uCls = u.is_strong_upset ? "pair-upset-strong" : "pair-upset";
           const uIcon = u.is_strong_upset ? "🔥" : "🚀";
-          upsetCell = `<span class="pair-chip ${{uCls}}">${{uIcon}}${{u.num}}番 ${{u.name}}</span> <small style="color:#475569;">(${{u.ai_rank}}位 / <b>${{Number(u.lift || 1.0).toFixed(2)}}x</b>)</small>`;
+          upsetCell = `<span class="pair-chip ${{uCls}}">${{uIcon}}${{u.num}}</span> ${{u.name}}`;
         }}
+        const oddsTxt = (h.odds && h.odds !== 'N/A') ? h.odds : '—';
 
         return `
           <tr class="${{isSel ? 'selected-winner-row' : ''}}" style="cursor:pointer;" onclick="document.getElementById('winner-select').value='${{h.num}}'; renderConditionalList();">
-            <td class="rank-cell">${{h.rank}}位</td>
-            <td class="left"><span class="num-circle" style="margin-right:4px;">${{h.num}}</span><b>${{h.name}}</b></td>
-            <td><span class="badge ${{getBadgeClass(badge)}}">${{badge}}</span></td>
+            <td class="rank-cell">${{h.rank}}</td>
+            <td class="left"><span class="num-circle" style="margin-right:3px;">${{h.num}}</span><b>${{h.name}}</b></td>
+            <td><span class="badge ${{getBadgeClass(badge)}}">${{shortBadgeText(badge)}}</span></td>
             <td class="left">${{solidCell}}</td>
             <td class="left">${{upsetCell}}</td>
-            <td style="color:var(--primary); font-weight:bold;">${{h.odds}}倍</td>
+            <td style="color:var(--primary); font-weight:bold;">${{oddsTxt}}</td>
           </tr>
         `;
       }}).join("");
