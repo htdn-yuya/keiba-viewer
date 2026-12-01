@@ -1,7 +1,7 @@
 import argparse
-from itertools import permutations, product
 import json
 import os
+from itertools import permutations, product
 from pathlib import Path
 
 # ================= デフォルト設定 =================
@@ -289,6 +289,9 @@ html_template = f"""<!DOCTYPE html>
     .pair-3rd {{ background: #fff7ed; color: #9a3412; border: 1px solid #fed7aa; }}
     .pair-arrow {{ color: #94a3b8; font-size: 10px; }}
     tr.selected-winner-row td {{ background-color: #ecfeff; font-weight: 700; }}
+    .cond-ctrl {{ display: flex; gap: 6px; align-items: center; }}
+    .cond-sort-btn {{ padding: 6px 9px; border: 1px solid #cbd5e1; background: #fff; border-radius: 6px; font-size: 11.5px; font-weight: 700; color: #475569; cursor: pointer; white-space: nowrap; }}
+    .cond-sort-btn.active {{ background: var(--primary); color: #fff; border-color: var(--primary); }}
 
     .box {{ background: white; border: 1px solid var(--border); padding: 14px; border-radius: 10px; margin-bottom: 12px; }}
     .prob-bar-bg {{ background-color: #e2e8f0; height: 8px; border-radius: 4px; width: 80px; margin: 0 auto; overflow: hidden; }}
@@ -327,19 +330,23 @@ html_template = f"""<!DOCTYPE html>
 
     <div id="view-list" class="tab-content"></div>
     <div id="view-cond" class="tab-content" style="display:none;">
-      <div class="box" style="padding:10px;">
-        <select id="winner-select" style="width:100%;" onchange="renderConditionalList()"></select>
+      <div class="box" style="padding:8px;">
+        <div class="cond-ctrl">
+          <select id="winner-select" style="flex:1; min-width:0;" onchange="renderConditionalList()"></select>
+          <button id="sort-solid-btn" class="cond-sort-btn active" onclick="setCondSort('solid')">🛡️軸順</button>
+          <button id="sort-upset-btn" class="cond-sort-btn" onclick="setCondSort('upset')">🚀穴順</button>
+        </div>
       </div>
-      <div id="cond-pair-picks" style="margin-bottom:10px;"></div>
+      <div id="cond-pair-picks" style="margin-bottom:8px;"></div>
       <div class="tbl-wrap">
         <table>
           <thead>
             <tr>
-              <th>順</th>
-              <th class="left">1着馬</th>
-              <th>評価</th>
-              <th class="left">🛡️堅実</th>
-              <th class="left">🚀穴馬</th>
+              <th>軸順</th>
+              <th>番</th>
+              <th class="left">相手馬</th>
+              <th>🛡️軸度</th>
+              <th>🚀穴順 / 度</th>
               <th>単勝</th>
             </tr>
           </thead>
@@ -382,6 +389,14 @@ html_template = f"""<!DOCTYPE html>
     let currentVenue = "";
     let currentRaces = [];
     let currentRaceIdx = 0;
+    let condSortMode = "solid";
+
+    function setCondSort(mode) {{
+      condSortMode = mode;
+      document.getElementById("sort-solid-btn").classList.toggle("active", mode === "solid");
+      document.getElementById("sort-upset-btn").classList.toggle("active", mode === "upset");
+      renderConditionalList();
+    }}
 
     function extractVenue(race) {{
       for (const k of ["venue", "track_name", "track"]) {{
@@ -392,7 +407,7 @@ html_template = f"""<!DOCTYPE html>
       for (const v of VENUES) {{
         if (text.includes(v)) return v;
       }}
-      const rid = String(race.race_id || "").replace(/\D/g, "");
+      const rid = String(race.race_id || "").replace(/\\D/g, "");
       if (rid.length >= 10 && VENUE_CODES[rid.slice(4, 6)]) {{
         return VENUE_CODES[rid.slice(4, 6)];
       }}
@@ -402,10 +417,10 @@ html_template = f"""<!DOCTYPE html>
     function formatCleanDetails(details) {{
       const text = String(details || "").replace(/\u00a0|\u3000/g, " ");
       const items = [];
-      const track = text.match(/(芝|ダート|ダ|障害)\s*\d{{3,4}}\s*m/i);
-      if (track) items.push(track[0].replace(/\s+/g, "").replace("ダート", "ダ"));
-      const course = text.match(/\b(右|左)(?:\s*(?:外|内))?(?:\s*[A-D])?\b/);
-      if (course) items.push(course[0].replace(/\s+/g, ""));
+      const track = text.match(/(芝|ダート|ダ|障害)\\s*\\d{{3,4}}\\s*m/i);
+      if (track) items.push(track[0].replace(/\\s+/g, "").replace("ダート", "ダ"));
+      const course = text.match(/\b(右|左)(?:\\s*(?:外|内))?(?:\\s*[A-D])?\b/);
+      if (course) items.push(course[0].replace(/\\s+/g, ""));
       const cond = ["不良", "稍重", "重", "良"].find(v => text.includes(v));
       if (cond) items.push(cond);
       const weather = ["晴", "曇", "小雨", "雨", "雪"].find(v => text.includes(v));
@@ -414,7 +429,7 @@ html_template = f"""<!DOCTYPE html>
     }}
 
     function extractStartTime(details) {{
-      const m = String(details || "").match(/(\d{{1,2}}:\d{{2}})\s*発走/);
+      const m = String(details || "").match(/(\\d{{1,2}}:\\d{{2}})\\s*発走/);
       return m ? m[1] : "";
     }}
 
@@ -671,7 +686,7 @@ html_template = f"""<!DOCTYPE html>
       if (!signals || !signals.length) return "";
       return signals.map(s => {{
         const str = String(s).trim();
-        const icon = str.split(/\s+/)[0] || str;
+        const icon = str.split(/\\s+/)[0] || str;
         const cls = getSignalCategoryClass(str);
         return `<span class="signal-badge ${{cls}}" title="${{str}}">${{icon}}</span>`;
       }}).join("");
@@ -854,34 +869,51 @@ html_template = f"""<!DOCTYPE html>
       }}
 
       const tbody = document.getElementById("cond-tbody");
-      tbody.innerHTML = horses.map(h => {{
-        const wKey = horseKey(h.num);
-        const isSel = wKey === winnerNumStr;
-        const badge = h.main_badge || h.tag || '—';
-        const d = (h.conditional_partner_details && h.conditional_partner_details[wKey]) ? h.conditional_partner_details[wKey] : null;
+      const rankings = (detail && Array.isArray(detail.rankings)) ? [...detail.rankings] : [];
+      if (!rankings.length) {{
+        tbody.innerHTML = '<tr><td colspan="6" style="color:#94a3b8; padding:12px;">全頭順位データ未生成（次回予測から反映）</td></tr>';
+        return;
+      }}
 
-        let solidCell = '<span style="color:#94a3b8;">—</span>';
-        let upsetCell = '<span style="color:#94a3b8;">—</span>';
-        if (d && d.solid) {{
-          const s = d.solid;
-          solidCell = `<span class="pair-chip pair-solid">🛡️${{s.num}}</span> ${{s.name}}`;
+      if (condSortMode === "upset") {{
+        rankings.sort((a, b) => {{
+          const ua = a.upset_rank != null ? a.upset_rank : 999;
+          const ub = b.upset_rank != null ? b.upset_rank : 999;
+          return ua !== ub ? ua - ub : (a.solid_rank || 999) - (b.solid_rank || 999);
+        }});
+      }} else {{
+        rankings.sort((a, b) => (a.solid_rank || 999) - (b.solid_rank || 999));
+      }}
+
+      tbody.innerHTML = rankings.map(r => {{
+        const h = byNum[horseKey(r.num)] || {{}};
+        const sharePct = (Number(r.share || 0) * 100).toFixed(1) + '%';
+        const isTopSolid = r.solid_rank === 1;
+        const solidBadge = isTopSolid
+          ? `<span class="pair-chip pair-solid">${{sharePct}}</span>`
+          : `<b>${{sharePct}}</b>`;
+
+        let upsetCell = '<span style="color:#cbd5e1;">—</span>';
+        if (r.upset_rank != null && r.lift != null) {{
+          const uCls = r.is_strong_upset ? "pair-upset-strong" : "pair-upset";
+          const uIcon = r.is_strong_upset ? "🔥" : "🚀";
+          const liftStr = Number(r.lift).toFixed(2) + 'x';
+          upsetCell = (r.upset_rank === 1 || r.is_strong_upset)
+            ? `<span class="pair-chip ${{uCls}}">${{uIcon}}${{r.upset_rank}}位 ${{liftStr}}</span>`
+            : `${{r.upset_rank}}位 <small style="color:#475569;">${{liftStr}}</small>`;
         }}
-        if (d && d.upset) {{
-          const u = d.upset;
-          const uCls = u.is_strong_upset ? "pair-upset-strong" : "pair-upset";
-          const uIcon = u.is_strong_upset ? "🔥" : "🚀";
-          upsetCell = `<span class="pair-chip ${{uCls}}">${{uIcon}}${{u.num}}</span> ${{u.name}}`;
-        }}
+
         const oddsTxt = (h.odds && h.odds !== 'N/A') ? h.odds : '—';
+        const aiRankTxt = h.rank ? `<small style="color:#64748b;">(${{h.rank}})</small>` : '';
 
         return `
-          <tr class="${{isSel ? 'selected-winner-row' : ''}}" style="cursor:pointer;" onclick="document.getElementById('winner-select').value='${{h.num}}'; renderConditionalList();">
-            <td class="rank-cell">${{h.rank}}</td>
-            <td class="left"><span class="num-circle" style="margin-right:3px;">${{h.num}}</span><b>${{h.name}}</b></td>
-            <td><span class="badge ${{getBadgeClass(badge)}}">${{shortBadgeText(badge)}}</span></td>
-            <td class="left">${{solidCell}}</td>
-            <td class="left">${{upsetCell}}</td>
-            <td style="color:var(--primary); font-weight:bold;">${{oddsTxt}}</td>
+          <tr class="${{isTopSolid ? 'top-rank' : ''}}">
+            <td class="rank-cell">${{r.solid_rank}}</td>
+            <td><span class="num-circle">${{r.num}}</span></td>
+            <td class="left"><b>${{h.name || '不明'}}</b> ${{aiRankTxt}}</td>
+            <td>${{solidBadge}}</td>
+            <td>${{upsetCell}}</td>
+            <td style="color:var(--primary); font-weight:700;">${{oddsTxt}}</td>
           </tr>
         `;
       }}).join("");
