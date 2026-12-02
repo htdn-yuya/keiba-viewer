@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 from itertools import permutations, product
@@ -58,6 +59,7 @@ args = _parse_args()
 JSON_PATH = args.json
 OUTPUT_HTML = args.out
 APP_PASSWORD = get_env_value("APP_PASSWORD", ENV_PATH)
+APP_PASSWORD_HASH = hashlib.sha256(APP_PASSWORD.encode("utf-8")).hexdigest()
 
 with open(JSON_PATH, "r", encoding="utf-8") as f:
     races_data = json.load(f)
@@ -360,13 +362,22 @@ html_template = f"""<!DOCTYPE html>
   <script>
     const RAW_DATA = {json.dumps(races_data, ensure_ascii=False)};
     const WIN5_GLOBAL = {json.dumps(win5_global_info, ensure_ascii=False)};
-    const APP_PWD = "{APP_PASSWORD}";
+    const APP_PWD_HASH = "{APP_PASSWORD_HASH}";
     const VENUES = ["札幌", "函館", "福島", "新潟", "東京", "中山", "中京", "京都", "阪神", "小倉"];
     const VENUE_CODES = {{"01":"札幌","02":"函館","03":"福島","04":"新潟","05":"東京","06":"中山","07":"中京","08":"京都","09":"阪神","10":"小倉"}};
 
-    function checkPassword() {{
+    async function sha256Hex(text) {{
+      const data = new TextEncoder().encode(String(text || ""));
+      const hashBuf = await crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(hashBuf))
+        .map(b => b.toString(16).padStart(2, "0"))
+        .join("");
+    }}
+
+    async function checkPassword() {{
       const input = document.getElementById("pwd-input").value;
-      if (input === APP_PWD) {{
+      const hashed = await sha256Hex(input);
+      if (hashed === APP_PWD_HASH) {{
         unlock();
       }} else {{
         document.getElementById("pwd-err").style.display = "block";
@@ -379,9 +390,10 @@ html_template = f"""<!DOCTYPE html>
       initApp();
     }}
 
-    window.addEventListener("DOMContentLoaded", () => {{
+    window.addEventListener("DOMContentLoaded", async () => {{
       const params = new URLSearchParams(window.location.search);
-      if (params.get("pwd") === APP_PWD) {{
+      const qPwd = params.get("pwd");
+      if (qPwd && (await sha256Hex(qPwd)) === APP_PWD_HASH) {{
         unlock();
       }}
     }});
