@@ -6,10 +6,16 @@ from itertools import permutations, product
 from pathlib import Path
 
 # ================= デフォルト設定 =================
-DEFAULT_JSON_PATH = Path(r"C:\keiba\keiba_pipeline\reports\latest_prediction.json")
-DEFAULT_WIN5_JSON_PATH = Path(r"C:\Streamlit_app\latest_win5.json")
-DEFAULT_OUTPUT_HTML = Path(r"C:\Streamlit_app\index.html")
-ENV_PATH = Path(r"C:\keiba_env\.env")
+SCRIPT_DIR = Path(__file__).resolve().parent
+PIPELINE_REPORTS_DIR = Path(r"C:\keiba\keiba_pipeline\reports")
+DEFAULT_JSON_PATH = (
+    SCRIPT_DIR / "latest_prediction.json"
+    if (SCRIPT_DIR / "latest_prediction.json").is_file()
+    else PIPELINE_REPORTS_DIR / "latest_prediction.json"
+)
+DEFAULT_WIN5_JSON_PATH = SCRIPT_DIR / "latest_win5.json"
+DEFAULT_OUTPUT_HTML = SCRIPT_DIR / "index.html"
+ENV_PATH = Path(os.environ.get("KEIBA_ENV_PATH", r"C:\keiba_env\.env"))
 # ================================================
 
 
