@@ -173,6 +173,15 @@ for w5_path in win5_candidates:
                     win5_global_info = {
                         "enabled": True,
                         "tickets": len(raw_combos) or w5_data.get("tickets", 0),
+                        "odds_mode": w5_data.get("odds_mode"),
+                        "min_est_payout": w5_data.get("min_est_payout"),
+                        "rank_offset": w5_data.get("rank_offset"),
+                        "rank_end": w5_data.get("rank_end"),
+                        "pinned_legs": w5_data.get("pinned_legs") or [],
+                        "chaotic_leg_count": w5_data.get("chaotic_leg_count"),
+                        "max_chaotic_legs": w5_data.get("max_chaotic_legs"),
+                        "pop_min": w5_data.get("pop_min"),
+                        "pop_max": w5_data.get("pop_max"),
                         "day_grade": w5_data.get("day_grade", ""),
                         "formations": packed["formations"],
                         "singles": packed["singles"],
@@ -182,9 +191,9 @@ for w5_path in win5_candidates:
                         f"計{win5_global_info['tickets']}点 "
                         f"(フォーメーション {len(packed['formations'])}組 / 単体 {len(packed['singles'])}点)"
                     )
+                    break
         except (OSError, json.JSONDecodeError) as exc:
             print(f"⚠️ WIN5 JSONの読み込みをスキップしました ({w5_path}): {exc}")
-        break
 
 html_template = f"""<!DOCTYPE html>
 <html lang="ja">
@@ -270,6 +279,7 @@ html_template = f"""<!DOCTYPE html>
     .badge-hon {{ background:#dcfce7; color:#15803d; border:1px solid #86efac; }}
     .badge-aite {{ background:#e0f2fe; color:#0369a1; border:1px solid #7dd3fc; }}
     .badge-burst {{ background:#ffedd5; color:#c2410c; border:1px solid #fdba74; }}
+    .badge-danger {{ background:#fee2e2; color:#b91c1c; border:1px solid #fca5a5; }}
     .badge-solid {{ background:#f3e8ff; color:#6d28d9; border:1px solid #d8b4fe; }}
     .badge-none {{ color:#94a3b8; font-size: 0.8rem; }}
 
@@ -454,10 +464,13 @@ html_template = f"""<!DOCTYPE html>
     function shortBadgeText(badge) {{
       const s = String(badge || "—");
       if (s.includes("鉄板")) return "🎯鉄板";
+      if (s.includes("本命") && s.includes("中長")) return "👑本命(長)";
       if (s.includes("本命")) return "👑本命";
       if (s.includes("相手")) return "🛡️相手";
+      if (s.includes("妙味")) return "🔥妙穴";
       if (s.includes("バースト")) return "🚀爆穴";
       if (s.includes("堅実")) return "💎堅穴";
+      if (s.includes("危険")) return "⚠️危険";
       return "—";
     }}
 
@@ -583,6 +596,22 @@ html_template = f"""<!DOCTYPE html>
 
       const tickets = w5.tickets || w5.budget || 50;
       const gradeShort = shortGradeText(w5.day_grade);
+      const pinTag = w5.is_pinned_single ? " 🔒1点突破" : "";
+
+      const metaParts = [`${{tickets}}点`];
+      if (WIN5_GLOBAL && WIN5_GLOBAL.enabled) {{
+        if (WIN5_GLOBAL.odds_mode === "preday") metaParts.push("前日");
+        else if (WIN5_GLOBAL.odds_mode === "raceday") metaParts.push("当日");
+        if (WIN5_GLOBAL.min_est_payout) metaParts.push(`目標${{Math.floor(Number(WIN5_GLOBAL.min_est_payout) / 10000)}}万+`);
+        if (WIN5_GLOBAL.rank_offset && WIN5_GLOBAL.rank_end) metaParts.push(`${{WIN5_GLOBAL.rank_offset}}-${{WIN5_GLOBAL.rank_end}}位`);
+        if (Array.isArray(WIN5_GLOBAL.pinned_legs) && WIN5_GLOBAL.pinned_legs.length) {{
+          metaParts.push(`1点:${{WIN5_GLOBAL.pinned_legs.map(x => `W${{x}}`).join(",")}}`);
+        }}
+        if (WIN5_GLOBAL.pop_min != null && WIN5_GLOBAL.pop_max != null) {{
+          metaParts.push(`人気和${{WIN5_GLOBAL.pop_min}}-${{WIN5_GLOBAL.pop_max}}`);
+        }}
+      }}
+      const metaText = metaParts.join(" / ");
 
       let buyGuideHtml = "";
       if (WIN5_GLOBAL && WIN5_GLOBAL.enabled) {{
@@ -626,8 +655,8 @@ html_template = f"""<!DOCTYPE html>
       return `
         <section class="win5-card">
           <div class="win5-card-head">
-            <div class="win5-card-title">🏆 WIN5 [${{w5.leg}}/5] ${{gradeShort}}</div>
-            <div class="win5-card-meta">${{tickets}}点</div>
+            <div class="win5-card-title">🏆 WIN5 [${{w5.leg}}/5] ${{gradeShort}}${{pinTag}}</div>
+            <div class="win5-card-meta">${{metaText}}</div>
           </div>
           <div class="win5-picks">${{chips}}</div>
           ${{buyGuideHtml}}
@@ -714,8 +743,9 @@ html_template = f"""<!DOCTYPE html>
       if (badge.includes("鉄板")) return "badge-iron";
       if (badge.includes("本命")) return "badge-hon";
       if (badge.includes("相手")) return "badge-aite";
-      if (badge.includes("バースト")) return "badge-burst";
+      if (badge.includes("妙味") || badge.includes("バースト")) return "badge-burst";
       if (badge.includes("堅実")) return "badge-solid";
+      if (badge.includes("危険")) return "badge-danger";
       return "badge-none";
     }}
 
